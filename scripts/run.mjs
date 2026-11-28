@@ -4,14 +4,17 @@ import { resolve } from 'node:path';
 
 if (existsSync('.env')) process.loadEnvFile();
 const dev = process.argv.includes('--dev');
+const apiOnly = process.argv.includes('--api-only');
 const demo = process.argv.includes('--fixture');
 const env = { ...process.env, ENGINE: demo ? 'fixture' : process.env.ENGINE || 'ace-step' };
-if (dev) env.PORT = '4174';
+if (dev || apiOnly) env.PORT ||= '4174';
+if (apiOnly) env.SONG_STUDIO_API_ONLY = '1';
 if (demo) {
   env.SONG_STUDIO_DATA ||= 'data/demo';
   env.ELEVENLABS_API_KEY = '';
   env.INFERENCE_URL = 'http://127.0.0.1:7863';
 }
+env.MPLBACKEND = 'Agg';
 const external = env.INFERENCE_URL && env.INFERENCE_URL !== 'http://127.0.0.1:7863';
 const children = [];
 let stopping = false;
@@ -42,15 +45,17 @@ function stop(code) {
     .then(() => { clearTimeout(deadline); process.exit(code); });
 }
 
-if (!dev && !existsSync('dist/index.html')) {
+if (!dev && !apiOnly && !existsSync('dist/index.html')) {
   console.error('Run npm run build before starting the studio.');
   process.exit(1);
 }
 if (!external) {
   const enginePython = resolve('.engine/ACE-Step-1.5/.venv/bin/python');
   const demoPython = resolve('.venv/bin/python');
-  const python = demo && existsSync(demoPython) ? demoPython : env.PYTHON_BIN ||
-    (!demo && existsSync(enginePython) ? enginePython : existsSync(demoPython) ? demoPython : 'python3');
+  const winDemoPython = resolve('.venv/Scripts/python.exe');
+  const python = demo && existsSync(demoPython) ? demoPython
+    : demo && existsSync(winDemoPython) ? winDemoPython
+    : env.PYTHON_BIN || (!demo && existsSync(enginePython) ? enginePython : existsSync(demoPython) ? demoPython : existsSync(winDemoPython) ? winDemoPython : process.platform === 'win32' ? 'python' : 'python3');
   start(python, ['inference/service.py'], {}, false);
 }
 start(process.execPath, ['server/server.mjs']);

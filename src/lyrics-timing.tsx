@@ -6,15 +6,23 @@ import { useEditHistory, useEditShortcuts } from './edit-history';
 import { Empty } from './ui';
 import { precision, timecode, WaveformEditor } from './waveform-editor';
 
+const isSectionHeader = (text: string) => /^\[[^\]]+\]$/.test(text.trim());
+
+function normalizedCues(take: Take) {
+  if (take.info.manualLyrics) return [];
+  return (take.info.timings || []).filter(cue => cue.text.trim() && !isSectionHeader(cue.text));
+}
+
 function fromLyrics(take: Take): LyricLine[] {
   if (take.info.manualLyrics) return take.info.manualLyrics;
-  if (take.info.timings?.length) return take.info.timings.map(cue => ({ text: cue.text.trim().replace(/\s*\n\s*/g, ' '), start: cue.start }));
+  const cues = normalizedCues(take);
+  if (cues.length) return cues.map(cue => ({ text: cue.text.trim().replace(/\s*\n\s*/g, ' '), start: cue.start }));
   return parseLines(take.info.lyrics || '');
 }
 
 function parseLines(text: string): LyricLine[] {
   return text.split(/\r?\n/).map(line => line.trim())
-    .filter(line => line && !/^\[[^\]]+\]$/.test(line)).map(text => ({ text, start: null }));
+    .filter(line => line && !isSectionHeader(line)).map(text => ({ text, start: null }));
 }
 
 export function LyricsTiming({ take, transport, refresh, notice }: { take: Take; transport: Transport;
@@ -34,7 +42,7 @@ export function LyricsTiming({ take, transport, refresh, notice }: { take: Take;
   const position = here ? Math.min(transport.position, take.duration) : 0;
   const playing = here && (transport.playing || transport.loading);
   const linesToRead = editing ? lines : fromLyrics(take);
-  const cues = take.info.manualLyrics ? [] : take.info.timings || [];
+  const cues = normalizedCues(take);
   const active = linesToRead.reduce((last, line, i) => line.start !== null && position >= line.start ? i : last, -1);
   const timedCue = cues.findIndex((cue, i) => position >= cue.start && position < (cue.end ?? cues[i + 1]?.start ?? take.duration));
 
@@ -136,7 +144,7 @@ export function LyricsTiming({ take, transport, refresh, notice }: { take: Take;
         const cue = cues[index];
         const current = cue ? timedCue === index : !!take.info.manualLyrics && active === index;
         return line.start !== null ? <button className={current ? 'highlight-lyric' : ''} key={index} onClick={() => seek(line.start!)}>
-          {current && cue?.tokens?.length && !cue.tokens.some(token => token.text.includes('�'))
+          {current && cue?.tokens?.length && !cue.tokens.some(token => token.text.includes(''))
             ? cue.tokens.map((token, i) => <span key={i} className={position >= token.start && position < token.end ? 'highlight-token' : ''}
               title={`${token.start.toFixed(2)}s – ${token.end.toFixed(2)}s`}>{token.text}</span>) : line.text}
         </button> : <p key={index}>{line.text}</p>;

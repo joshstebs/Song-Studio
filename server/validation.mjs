@@ -34,11 +34,11 @@ function upload(value) {
 
 export function jobOptions(raw, project, cloudEnabled) {
   const { op } = raw;
-  const accepted = ['generate', 'lego', 'cover', 'vocal-to-bgm', 'repaint', 'extend', 'separate', 'replace-stem', 'crop', 'split', 'fade', 'lyrics'];
+  const accepted = ['generate', 'lego', 'cover', 'vocal-to-bgm', 'repaint', 'extend', 'separate', 'replace-stem', 'crop', 'split', 'fade', 'master', 'lyrics'];
   if (!accepted.includes(op)) bad('Choose a supported operation.');
   const parent = typeof raw.parent_id === 'string' ? getTake(raw.parent_id) : null;
   if (raw.parent_id && (!parent || parent.project_id !== project.id)) bad('Choose a take in this project.');
-  if (['repaint', 'extend', 'separate', 'replace-stem', 'crop', 'split', 'fade'].includes(op) && !parent) bad('Select a source take.');
+  if (['repaint', 'extend', 'separate', 'replace-stem', 'crop', 'split', 'fade', 'master'].includes(op) && !parent) bad('Select a source take.');
   if (['cover', 'vocal-to-bgm'].includes(op) && !parent && !raw.upload_id) bad('Choose or upload a source for this operation.');
   const prompt = string(raw.prompt ?? parent?.info.prompt, 480, 'a music prompt', ['generate', 'lego', 'cover', 'vocal-to-bgm', 'lyrics'].includes(op));
   originalPrompt(prompt);
@@ -54,6 +54,8 @@ export function jobOptions(raw, project, cloudEnabled) {
   const duration = ['generate', 'lego', 'cover', 'vocal-to-bgm'].includes(op)
     ? number(raw.duration ?? 30, 10, 600, 'Duration')
     : sourceDuration ?? 30;
+  const quality = raw.quality == null ? (parent?.info.quality || 'balanced') : string(raw.quality, 16, 'quality preset');
+  if (!['fast', 'balanced', 'quality'].includes(quality)) bad('Choose fast, balanced, or quality.');
   const options = {
     op, engine, parent_id: parent?.id ?? null, prompt, lyrics, instrumental: !!instrumental,
     name: string(raw.name, 100, 'a title') || parent?.name || 'Untitled song',
@@ -61,6 +63,7 @@ export function jobOptions(raw, project, cloudEnabled) {
     signature: string(raw.signature ?? parent?.info.signature, 4, 'time signature'),
     bpm: raw.bpm == null ? parent?.info.bpm ?? null : number(raw.bpm, 30, 300, 'BPM', true),
     language: string(raw.language ?? parent?.info.language, 12, 'language'),
+    quality,
     duration, count, seed: raw.seed == null ? (sourceDuration ? parent.seed : randomInt(2147483648)) : number(raw.seed, 0, 2147483647, 'Seed', true),
   };
   if (options.signature && !['2/4', '3/4', '4/4', '6/8'].includes(options.signature)) bad('Choose a supported time signature.');
@@ -73,6 +76,9 @@ export function jobOptions(raw, project, cloudEnabled) {
   }
   if (parent) {
     options.source ??= local(parent.audio);
+    if (op === 'repaint' || op === 'extend') {
+      options.prior_timings = parent.info.timings || [];
+    }
     if (op === 'separate' || op === 'replace-stem') options.stems = Object.fromEntries(Object.entries(parent.stems).map(([key, path]) => [key, local(path)]));
     if (op === 'replace-stem') {
       options.stem = string(raw.stem, 16, 'a stem', true);
@@ -101,12 +107,17 @@ export function jobOptions(raw, project, cloudEnabled) {
   }
   if (op === 'extend') {
     options.start = sourceDuration;
-    options.end = Math.round((sourceDuration + number(raw.extra, 5, 120, 'Extension')) * 48000) / 48000;
+    options.end = Math.round((sourceDuration + number(raw.extra, 5, 180, 'Extension')) * 48000) / 48000;
     options.duration = number(options.end, 10, 600, 'Total duration');
   }
   if (op === 'fade') {
     options.fadeIn = number(raw.fadeIn ?? 0, 0, sourceDuration, 'Fade in');
     options.fadeOut = number(raw.fadeOut ?? 0, 0, sourceDuration, 'Fade out');
+  }
+  if (op === 'master') {
+    const profile = string(raw.profile || 'streaming', 24, 'mastering profile');
+    if (!['streaming', 'warm', 'bright', 'club'].includes(profile)) bad('Choose streaming, warm, bright, or club mastering.');
+    options.profile = profile;
   }
   return options;
 }

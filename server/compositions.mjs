@@ -19,6 +19,7 @@ export function compositionSettings(value) {
     tags: tags(value.tags),
     mode: setting(value.mode, 'generate', ['generate', 'cover', 'lego', 'vocal-to-bgm']),
     engine: setting(value.engine, 'local', ['local', 'elevenlabs']),
+    quality: setting(value.quality, 'balanced', ['fast', 'balanced', 'quality']),
     length: text(value.length ?? '30', 16, 'a duration'),
     bpm: text(value.bpm, 16, 'a tempo'),
     count: setting(value.count, '2', ['2', '3', '4']),

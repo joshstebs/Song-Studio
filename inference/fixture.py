@@ -1,5 +1,6 @@
-"""Original, deterministic audio for the explicitly selected offline demo."""
+"""Original, deterministic audio and lyric cues for the explicitly selected offline demo."""
 import math
+import re
 import wave
 
 import numpy as np
@@ -14,6 +15,44 @@ def save_pcm(path, samples):
         file.setsampwidth(2)
         file.setframerate(RATE)
         file.writeframes(np.clip(samples * 32767, -32768, 32767).astype('<i2').tobytes())
+
+
+def fixture_timings(lyrics, duration, start_offset=0.0, window_end=None):
+    """Generate clean, non-overlapping deterministic lyric timings without structural bracket headers."""
+    if not lyrics or duration <= 0.2:
+        return []
+    end_limit = min(duration, window_end if window_end is not None else duration)
+    span = max(0.2, end_limit - start_offset)
+    sung_lines = [
+        line.strip()
+        for line in str(lyrics).splitlines()
+        if line.strip() and not re.fullmatch(r'\[[^\]]+\]', line.strip())
+    ]
+    if not sung_lines:
+        return []
+    lead_in = min(1.2, span * 0.08)
+    usable = max(0.15, span - lead_in - min(0.6, span * 0.05))
+    slot = usable / len(sung_lines)
+    cues = []
+    for idx, line in enumerate(sung_lines):
+        line_start = round(start_offset + lead_in + idx * slot, 3)
+        line_end = round(min(end_limit, line_start + max(0.08, slot * 0.88)), 3)
+        if line_end <= line_start:
+            continue
+        words = line.split()
+        tokens = []
+        if words:
+            w_slot = (line_end - line_start) / len(words)
+            for w_idx, word in enumerate(words):
+                t_start = round(line_start + w_idx * w_slot, 3)
+                t_end = round(min(line_end, t_start + max(0.03, w_slot * 0.92)), 3)
+                tokens.append({
+                    'text': word if w_idx == 0 else ' ' + word,
+                    'start': t_start,
+                    'end': max(t_start + 0.01, t_end),
+                })
+        cues.append({'text': line, 'start': line_start, 'end': line_end, 'tokens': tokens})
+    return cues
 
 
 def render(options, seed, duration):

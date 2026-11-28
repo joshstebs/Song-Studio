@@ -70,7 +70,7 @@ export function readTake(row) {
   return row && { ...row, favorite: !!row.favorite, info: parse(row.info), stems: parse(row.stems),
     waveform: parse(row.waveform), timeline: row.timeline ? parse(row.timeline) : null };
 }
-export const localEdits = ['crop', 'split', 'fade'];
+export const localEdits = ['crop', 'split', 'fade', 'master'];
 export const canInterrupt = job => job.options.engine !== 'elevenlabs' && !localEdits.includes(job.options.op);
 
 export function readJob(row) {

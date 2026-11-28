@@ -1,9 +1,16 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { AudioLines, Bookmark, ChevronDown, Disc3, Layers3, Mic, Music2, Plus, SlidersHorizontal, Sparkles, Upload, X } from 'lucide-react';
-import { api, type Draft, type Health, type Job, type JobInput, type Persona, type Preset, type Project, type Take } from './types';
+import { api, apiUrl, type Draft, type Health, type Job, type JobInput, type Persona, type Preset, type Project, type QualityTier, type Take } from './types';
 import { Modal, SignalArt } from './ui';
 
-const suggestions = ['Dream pop', 'Indie', 'Electronic', 'Acoustic', 'Soul'];
+const suggestions = ['Dream pop', 'Indie', 'Electronic', 'Acoustic', 'Soul', ' Hip-hop', 'Folk-rock', 'Synthwave'].map(s => s.trim());
+const durationChips = [
+  { label: '30s', seconds: '30' },
+  { label: '1m', seconds: '60' },
+  { label: '2m', seconds: '120' },
+  { label: '3m', seconds: '180' },
+  { label: '4m', seconds: '240' },
+];
 const modes = [
   { id: 'generate', label: 'Song', icon: Music2 }, { id: 'cover', label: 'Cover', icon: Disc3 },
   { id: 'lego', label: 'Layers', icon: Layers3 },
@@ -17,6 +24,7 @@ export function Compose({ project, takes, personas, health, enqueue, awaitJob, n
     enqueue: (input: JobInput) => Promise<Job>; awaitJob: (id: string) => Promise<Job>; notice: (message: string) => void; addProject: () => void;
     draft: Draft; changeDraft: (value: Draft) => void; presets: Preset[]; refresh: () => Promise<void> }) {
   const { mode, persona, instrumental, length, bpm, count, key, signature, language, seed, source, upload } = draft;
+  const quality: QualityTier = draft.quality || 'balanced';
   const engine = mode === 'generate' && health?.elevenlabs ? draft.engine : 'local';
   const [presetMenu, setPresetMenu] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -63,7 +71,7 @@ export function Compose({ project, takes, personas, health, enqueue, awaitJob, n
     setError('');
     setUploading(true);
     try {
-      const response = await fetch('/api/uploads?name=' + encodeURIComponent(file.name), { method: 'POST', body: file });
+      const response = await fetch(apiUrl('/api/uploads?name=' + encodeURIComponent(file.name)), { method: 'POST', body: file });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
       changeDraft({ ...latestDraft.current, upload: payload, source: '' });
@@ -82,7 +90,7 @@ export function Compose({ project, takes, personas, health, enqueue, awaitJob, n
     try {
       await enqueue({ op: mode, project_id: project.id, name: draft.title.trim() || project.name, prompt: draft.prompt,
         lyrics: draft.lyrics, tags: draft.tags, duration: +length, bpm: bpm ? +bpm : null,
-        key, signature, seed: seed ? +seed : null, language, count: +count, engine, approve_cost: approval,
+        key, signature, seed: seed ? +seed : null, language, count: +count, quality, engine, approve_cost: approval,
         instrumental: noVocals, persona_id: usablePersona || undefined, parent_id: isCover && takes.some(item => item.id === source && item.project_id === project.id) ? source : undefined,
         upload_id: upload?.id });
       setApproval(false);
@@ -156,18 +164,27 @@ export function Compose({ project, takes, personas, health, enqueue, awaitJob, n
           <textarea className="paper lyrics-paper" ref={lyricsBox} aria-label="Lyrics" value={draft.lyrics} maxLength={4096} disabled={noVocals}
             onChange={e => patch('lyrics', e.target.value)} placeholder={noVocals ? 'Instrumental mode is on.' : '[Verse 1]\nWrite or paste your original lyrics…\n\n[Chorus]\nGive your song a hook.'} />
           <div className="lyrics-tools"><div className="section-tags">
-            {['Verse', 'Chorus', 'Bridge'].map(part => <button type="button" className="soft-button" disabled={noVocals} key={part} onClick={() => appendSection(part)}><Plus size={11} /> {part}</button>)}</div>
+            {['Verse', 'Chorus', 'Bridge', 'Outro'].map(part => <button type="button" className="soft-button" disabled={noVocals} key={part} onClick={() => appendSection(part)}><Plus size={11} /> {part}</button>)}</div>
             <label className="switch-label"><input type="checkbox" role="switch" checked={noVocals} disabled={mode === 'vocal-to-bgm'} onChange={e => patch('instrumental', e.target.checked)} /><span>Instrumental</span></label>
           </div>
         </section>
       </div>
       <section className="panel generation-panel">
         <div className="panel-heading"><div className="panel-title"><SlidersHorizontal size={17} /><h3>Generation settings</h3></div>
-          <div className="generation-actions"><button type="button" className="text-button secondary-text" onClick={() => setPresetMenu(true)}><Bookmark size={14} /> Presets</button>
+          <div className="generation-actions">
+            <div className="duration-chips" aria-label="Duration quick select">
+              {durationChips.map(chip => <button type="button" key={chip.seconds} className={`soft-button ${length === chip.seconds ? 'chip-active' : ''}`} onClick={() => patch('length', chip.seconds)}>{chip.label}</button>)}
+            </div>
+            <button type="button" className="text-button secondary-text" onClick={() => setPresetMenu(true)}><Bookmark size={14} /> Presets</button>
             <button type="button" className="text-button secondary-text" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>Advanced <ChevronDown size={14} className={advanced ? 'flip' : ''} /></button></div></div>
         <div className="field-row main-fields">
           <label>Engine<select aria-label="Engine" value={engine} onChange={e => { setApproval(false); patch('engine', e.target.value as Draft['engine']); }}><option value="local">{demo ? 'Offline Demo' : 'Local ACE-Step'}</option>
             {health?.elevenlabs && mode === 'generate' && <option value="elevenlabs">ElevenLabs Music 2.5</option>}</select></label>
+          <label>Quality<select aria-label="Generation quality" value={quality} disabled={engine !== 'local'} onChange={e => patch('quality', e.target.value as QualityTier)}>
+            <option value="fast">Fast (28 steps)</option>
+            <option value="balanced">Balanced (50 steps)</option>
+            <option value="quality">Quality (80 steps)</option>
+          </select></label>
           <label>Duration <span className="input-unit"><input type="number" aria-label="Duration in seconds" min="10" max="600" value={length} onChange={e => patch('length', e.target.value)} required /><span>sec</span></span></label>
           <label>Tempo <span className="input-unit"><input type="number" aria-label="Tempo in BPM" min="30" max="300" value={bpm} placeholder="Auto" onChange={e => patch('bpm', e.target.value)} /><span>BPM</span></span></label>
           <label>Variations<select value={count} onChange={e => patch('count', e.target.value as Draft['count'])} disabled={mode === 'lego'}><option value="2">{mode === 'lego' ? '1 mix' : '2 takes'}</option><option value="3">3 takes</option><option value="4">4 takes</option></select></label>
@@ -190,7 +207,7 @@ export function Compose({ project, takes, personas, health, enqueue, awaitJob, n
       </section>
       {engine === 'elevenlabs' && <label className="inline-note cost-note"><input type="checkbox" checked={approval} onChange={e => setApproval(e.target.checked)} /> I approve sending these inputs to ElevenLabs and paying for this generation.</label>}
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="generate-row"><div className="generation-note"><span className="status-dot" /> {engine === 'elevenlabs' ? 'ElevenLabs · Paid API' : demo ? 'Offline demo · Sample audio' : 'Local inference · No API fees'}</div>
+      <div className="generate-row"><div className="generation-note"><span className="status-dot" /> {engine === 'elevenlabs' ? 'ElevenLabs · Paid API' : demo ? 'Offline demo · Sample audio' : `Local inference · ${quality[0].toUpperCase() + quality.slice(1)} · No API fees`}</div>
         <button className="primary" type="submit" disabled={submitting || uploading || (engine === 'elevenlabs' && !approval)}><Sparkles size={17} /> {submitting ? 'Queuing…' : mode === 'lego' ? 'Generate layers' : `Generate ${count} takes`}</button></div>
     </form>
     {presetMenu && <Presets draft={draft} presets={presets} refresh={refresh} notice={notice} close={() => setPresetMenu(false)}

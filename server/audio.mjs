@@ -9,6 +9,13 @@ const run = promisify(execFile);
 const rate = 48000;
 const finite = (n, low, high) => typeof n === 'number' && Number.isFinite(n) && n >= low && n <= high;
 
+const MASTER_FILTERS = {
+  streaming: 'highpass=f=28,equalizer=f=120:t=q:w=0.8:g=1.0,equalizer=f=9500:t=h:w=2000:g=1.2,acompressor=threshold=-16dB:ratio=2.5:attack=18:release=180:makeup=1.5dB,loudnorm=I=-14:TP=-1.0:LRA=11',
+  warm: 'highpass=f=26,equalizer=f=160:t=q:w=0.7:g=2.0,equalizer=f=4500:t=q:w=1.2:g=-1.0,acompressor=threshold=-18dB:ratio=3:attack=22:release=220:makeup=2dB,loudnorm=I=-14:TP=-1.0:LRA=10',
+  bright: 'highpass=f=32,equalizer=f=3200:t=q:w=1.0:g=1.6,equalizer=f=11000:t=h:w=2500:g=2.2,acompressor=threshold=-16dB:ratio=2.5:attack=15:release=160:makeup=1.5dB,loudnorm=I=-14:TP=-1.0:LRA=11',
+  club: 'highpass=f=30,equalizer=f=65:t=q:w=0.9:g=2.2,acompressor=threshold=-14dB:ratio=3.5:attack=10:release=120:makeup=2.5dB,loudnorm=I=-11:TP=-0.8:LRA=8',
+};
+
 export async function probe(path) {
   if ((await stat(path)).size <= 44) throw new Error('Audio file is empty.');
   const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name,sample_rate,channels:format=duration', '-of', 'json', path]);
@@ -19,16 +26,29 @@ export async function probe(path) {
   return { duration, ...stream };
 }
 
+async function safeFsyncFile(path) {
+  try {
+    const file = await open(path, 'r+');
+    try { await file.sync(); } finally { await file.close(); }
+  } catch { /* Windows read-only/locked handle fallback */ }
+}
+
+async function safeFsyncDir(path) {
+  if (process.platform === 'win32') return;
+  try {
+    const directory = await open(path, 'r');
+    try { await directory.sync(); } finally { await directory.close(); }
+  } catch { /* Non-POSIX filesystems may not support directory fsync */ }
+}
+
 export async function atomic(path, writer) {
   await mkdir(dirname(path), { recursive: true });
   const temporary = path + '.partial';
   try {
     const result = await writer(temporary);
-    const file = await open(temporary, 'r');
-    try { await file.sync(); } finally { await file.close(); }
+    await safeFsyncFile(temporary);
     await rename(temporary, path);
-    const directory = await open(dirname(path), 'r');
-    try { await directory.sync(); } finally { await directory.close(); }
+    await safeFsyncDir(dirname(path));
     return result;
   } finally {
     await rm(temporary, { force: true });
@@ -36,7 +56,7 @@ export async function atomic(path, writer) {
 }
 
 function ff(args) {
-  return run('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args], { maxBuffer: 1024 * 1024, timeout: 300000 });
+  return run('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args], { maxBuffer: 2 * 1024 * 1024, timeout: 300000 });
 }
 
 export async function convert(source, target, format = 'wav', title = '', example = false) {
@@ -60,7 +80,7 @@ export async function convert(source, target, format = 'wav', title = '', exampl
 
 export async function waveform(path, width = 128) {
   const { stdout } = await run('ffmpeg', ['-nostdin', '-v', 'error', '-i', path, '-vn', '-ac', '1', '-ar', '800', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'],
-    { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 30000 });
+    { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024, timeout: 60000 });
   const samples = Math.floor(stdout.length / 2);
   if (!samples) throw new Error('No audio samples could be decoded.');
   return Array.from({ length: width }, (_, index) => {
@@ -73,7 +93,7 @@ export async function waveform(path, width = 128) {
 }
 
 export function validateTimeline(input, take) {
-  if (!Array.isArray(input) || !input.length || input.length > 8) throw new Error('The arrangement requires one to eight tracks.');
+  if (!Array.isArray(input) || !input.length || ! (input.length <= 8)) throw new Error('The arrangement requires one to eight tracks.');
   const ids = new Set();
   return input.map(track => {
     if (!track || typeof track.id !== 'string' || !track.id || ids.has(track.id) || !['mix', ...Object.keys(take.stems)].includes(track.source)) throw new Error('A track uses an invalid source.');
@@ -139,6 +159,10 @@ export async function edit(source, target, op, options, duration) {
     const start = options.fadeIn ? `afade=t=in:st=0:d=${options.fadeIn}` : '';
     const end = options.fadeOut ? `afade=t=out:st=${duration - options.fadeOut}:d=${options.fadeOut}` : '';
     filter = [start, end].filter(Boolean).join(',');
+  }
+  if (op === 'master') {
+    const profile = MASTER_FILTERS[options.profile] || MASTER_FILTERS.streaming;
+    filter = `${profile},atrim=duration=${duration},asetpts=PTS-STARTPTS`;
   }
   return atomic(target, async temporary => {
     await ff(['-i', source, ...(filter ? ['-af', filter] : []), '-ar', String(rate), '-ac', '2', '-c:a', 'pcm_s16le', '-f', 'wav', temporary]);

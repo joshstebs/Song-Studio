@@ -2,16 +2,32 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, resolve } from 'node:path';
+import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { authorizeRequest } from './access-auth.mjs';
 import { atomic, convert, measureLoudness, mix, probe, validateTimeline, waveform } from './audio.mjs';
 import { downloadBackup, restoreBackup } from './backups.mjs';
 import { compositionDraft, compositionSettings, lyricLines, putDraft } from './compositions.mjs';
+import { changeGpuInstance, estimateSongCost, fullGpuOverview } from './gpu-infra.mjs';
 import { cancelJob, cloudEnabled, health, startJobs, stopJobs, wakeJobs } from './jobs.mjs';
+import { restoreFileFromR2, syncFileToR2 } from './storage-r2.mjs';
 import { addTake, db, getJob, getPersona, getProject, getTake, local, now, overview, tx } from './store.mjs';
 import { bad, HttpError, jobOptions, number, string, tags } from './validation.mjs';
 
 const dist = resolve('dist');
+const allowedCorsOrigin = process.env.CORS_ORIGIN?.trim() || '';
+
+function applyCors(req, res) {
+  const origin = req.headers.origin;
+  if (!allowedCorsOrigin || !origin || origin !== allowedCorsOrigin) return false;
+  res.setHeader('Access-Control-Allow-Origin', allowedCorsOrigin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key, CF-Access-Jwt-Assertion');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Content-Disposition');
+  res.setHeader('Vary', 'Origin');
+  return true;
+}
+
 const json = (res, value, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(value));
@@ -84,17 +100,40 @@ function bundle(take, timeline) {
 }
 
 async function handle(req, res) {
+  const corsMatched = applyCors(req, res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204).end();
+    return;
+  }
+
+  const auth = await authorizeRequest(req);
+  if (!auth.ok) throw new HttpError(401, 'Authentication required.');
+
   const url = new URL(req.url, 'http://127.0.0.1');
   const path = decodeURIComponent(url.pathname);
   const method = req.method;
-  // The product is a single-user local app. Reject cross-origin browser writes.
+  // Reject cross-origin browser writes unless explicitly matching CORS_ORIGIN.
   const origin = req.headers.origin;
-  if (origin && !['GET', 'HEAD'].includes(method) && new URL(origin).host !== req.headers.host) {
+  if (origin && !corsMatched && !['GET', 'HEAD'].includes(method) && new URL(origin).host !== req.headers.host) {
     throw new HttpError(403, 'Only the studio origin can edit local data.');
   }
 
   if (path === '/api/health' && method === 'GET') return json(res, await health());
   if (path === '/api/studio' && method === 'GET') return json(res, overview());
+  if (path === '/api/gpu' && method === 'GET') return json(res, await fullGpuOverview(db));
+  if (path === '/api/gpu' && method === 'POST') {
+    const raw = await body(req);
+    return json(res, await changeGpuInstance(raw.provider, raw.action, Boolean(raw.approve_spend), db));
+  }
+  if (path === '/api/gpu/estimate' && method === 'POST') {
+    const raw = await body(req);
+    return json(res, estimateSongCost({
+      duration: Number(raw.duration || 30),
+      count: Number(raw.count || 2),
+      quality: String(raw.quality || 'balanced'),
+      op: String(raw.op || 'generate'),
+    }));
+  }
   if (path === '/api/projects' && method === 'POST') {
     const raw = await body(req);
     const id = randomUUID();
@@ -174,6 +213,7 @@ async function handle(req, res) {
       await pipeline(req, createWriteStream(raw, { flags: 'wx' }));
       if ((await probe(raw)).duration > 600) bad('Audio must be at most ten minutes.');
       const { duration } = await convert(raw, local(relative));
+      await syncFileToR2(relative, local(relative)).catch(err => console.error('R2 upload sync warning:', err.message));
       if (!project) {
         db.prepare('INSERT INTO uploads VALUES (?,?,?,?)').run(id, name, relative, now());
         saved = true;
@@ -230,6 +270,7 @@ async function handle(req, res) {
   }
   if (takeDetail?.[2] === 'loudness' && method === 'GET') {
     const take = find(getTake(takeDetail[1]), 'Take');
+    await restoreFileFromR2(take.audio, local(take.audio)).catch(() => {});
     return json(res, { lufs: await measureLoudness(local(take.audio)) });
   }
   const lyrics = path.match(/^\/api\/takes\/([\w-]+)\/lyrics$/);
@@ -271,12 +312,17 @@ async function handle(req, res) {
     if (format === 'json') {
       await atomic(target, temporary => writeFile(temporary, JSON.stringify(bundle(take, arrangement), null, 2)));
     } else {
+      await restoreFileFromR2(take.audio, local(take.audio)).catch(() => {});
+      for (const stemPath of Object.values(take.stems)) {
+        await restoreFileFromR2(stemPath, local(stemPath)).catch(() => {});
+      }
       const mixedFile = local(`storage/exports/${id}-mix.wav`);
       try {
         if (arrangement) await mix(take, arrangement, local, mixedFile);
         await convert(arrangement ? mixedFile : local(take.audio), target, format, take.name, take.info.imported ? 'imported' : !!take.info.preview);
       } finally { await rm(mixedFile, { force: true }); }
     }
+    await syncFileToR2(relative, target).catch(err => console.error('R2 export sync warning:', err.message));
     db.prepare('INSERT INTO exports VALUES (?,?,?,?,?)').run(id, take.id, format, relative, now());
     return json(res, { id, format, url: `/media/${relative}?download=${encodeURIComponent(take.name + '.' + format)}` }, 201);
   }
@@ -285,13 +331,16 @@ async function handle(req, res) {
     if (!/^storage\/(takes|exports)\/[\w./-]+\.(wav|mp3|json)$/.test(relative) || relative.includes('..')) {
       throw new HttpError(404, 'Audio not found.');
     }
+    await restoreFileFromR2(relative, local(relative)).catch(() => {});
     return sendFile(req, res, local(relative), url.searchParams.get('download'));
   }
   if (path.startsWith('/api/')) throw new HttpError(404, 'API route not found.');
+  if (process.env.SONG_STUDIO_API_ONLY === '1') throw new HttpError(404, 'Static frontend disabled on API-only server.');
   if (['GET', 'HEAD'].includes(method)) {
     const file = resolve(dist, '.' + path);
-    if ((file === dist || file.startsWith(dist + '/')) && extname(file) && existsSync(file)) return sendFile(req, res, file);
-    return sendFile(req, res, resolve(dist, 'index.html'));
+    if ((file === dist || file.startsWith(dist + sep)) && extname(file) && existsSync(file)) return sendFile(req, res, file);
+    if (existsSync(resolve(dist, 'index.html'))) return sendFile(req, res, resolve(dist, 'index.html'));
+    throw new HttpError(404, 'Frontend build not found. Run npm run build or start Vite.');
   }
   throw new HttpError(404, 'Page not found.');
 }
@@ -328,8 +377,9 @@ const server = createServer((req, res) => {
   });
 });
 await seedLibrary();
+const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 4173);
-server.listen(port, process.env.HOST || '127.0.0.1', () => { startJobs(); console.log(`Song Studio on http://127.0.0.1:${port}`); });
+server.listen(port, host, () => { startJobs(); console.log(`Song Studio on http://${host}:${port}`); });
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     stopJobs();

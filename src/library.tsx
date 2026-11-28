@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, AudioLines, Download, FolderArchive, Check, Clock3, Cpu, Disc3, HardDrive, Heart, LoaderCircle, Mic, Pause, Play, Plus, Search, Upload, X } from 'lucide-react';
-import { api, duration, humanKind, takeOrigin, type Health, type Job, type Persona, type Project, type Snapshot, type Take } from './types';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowUpRight, AudioLines, Download, FolderArchive, Check, Clock3, Cpu, Disc3, HardDrive, Heart, LoaderCircle, Mic, Pause, Play, Plus, Power, Search, Server, Upload, X } from 'lucide-react';
+import { api, apiUrl, duration, humanKind, takeOrigin, type GpuOverview, type GpuProviderStatus, type Health, type Job, type Persona, type Project, type Snapshot, type Take } from './types';
 import type { Transport } from './transport';
 import { Artwork, Empty, Modal, Wave } from './ui';
 
@@ -54,7 +54,7 @@ function AudioImport({ projects, selected, imported }: { projects: Project[]; se
         setBusy(true); setError('');
         try {
           const params = new URLSearchParams({ name: file.name, bpm: tempo });
-          const response = await fetch(`/api/projects/${projectId}/import-audio?${params}`, { method: 'POST', body: file });
+          const response = await fetch(apiUrl(`/api/projects/${projectId}/import-audio?${params}`), { method: 'POST', body: file });
           const take = await response.json();
           if (!response.ok) throw new Error(take.error);
           await imported(take); setOpen(false);
@@ -85,7 +85,7 @@ function ProjectBackups({ projects, selected, flushDraft, restored }: { projects
     try {
       await flushDraft(projectId);
       const link = document.createElement('a');
-      link.href = `/api/projects/${projectId}/backup`;
+      link.href = apiUrl(`/api/projects/${projectId}/backup`);
       link.download = 'song-studio.zip';
       link.click();
       setOpen(false);
@@ -96,7 +96,7 @@ function ProjectBackups({ projects, selected, flushDraft, restored }: { projects
     if (!file) return;
     setBusy(true); setError('');
     try {
-      const result = await fetch('/api/projects/restore', { method: 'POST', body: file });
+      const result = await fetch(apiUrl('/api/projects/restore'), { method: 'POST', body: file });
       const answer = await result.json();
       if (!result.ok) throw new Error(answer.error);
       await restored(answer);
@@ -210,7 +210,7 @@ export function Queue({ jobs, takes, open, refresh }: { jobs: Job[]; takes: Take
       const phase = job.state === 'cancelling' ? 'Stopping at the next available checkpoint'
         : job.state === 'queued' ? 'Waiting in queue' : job.phase || 'Processing audio';
       return <div className="queue-entry" key={job.id}><span className={`job-icon ${job.state}`}><Icon className={active ? 'spin' : ''} size={17} /></span><div>
-        <strong>{job.options.name}</strong><small>{humanKind(job.options.op)} · {new Date(job.created).toLocaleString()}</small>
+        <strong>{job.options.name}</strong><small>{humanKind(job.options.op)}{job.options.quality ? ` · ${job.options.quality}` : ''} · {new Date(job.created).toLocaleString()}</small>
         <small>{active || job.state === 'queued' ? phase + ' · ' : ''}{duration(elapsed)} {job.state === 'queued' ? 'waiting' : 'elapsed'}</small>
         {job.state === 'running' && job.progress !== null && <div className="job-progress">
           <progress aria-label="Estimated job progress" value={job.progress} max={1} /><small>{Math.round(job.progress * 100)}% estimated</small>
@@ -222,7 +222,7 @@ export function Queue({ jobs, takes, open, refresh }: { jobs: Job[]; takes: Take
         {!!job.result?.take_ids?.length && <div className="tool-buttons">{job.result.take_ids.map((id, index) => {
           const take = takes.find(item => item.id === id);
           return take && <button className="secondary" key={id} onClick={() => open(take)}><Disc3 size={14} /> {job.result!.take_ids!.length > 1 ? `Open take ${index + 1}` : 'Open result'}</button>;
-        })}</div>}</div><div className="job-actions"><span className={`pill job-state ${job.state}`}>${job.state}</span>
+        })}</div>}</div><div className="job-actions"><span className={`pill job-state ${job.state}`}>{job.state}</span>
           {job.cancellable && <button className="secondary" disabled={!!pending} onClick={() => void cancel(job)}>Cancel job</button>}
         </div></div>;
     })}</section> : <Empty title="No jobs yet" text="Your generations, edits, and stem separation requests will appear here." />}
@@ -231,21 +231,77 @@ export function Queue({ jobs, takes, open, refresh }: { jobs: Job[]; takes: Take
 
 export function Settings({ health, snapshot, check }: { health: Health | null; snapshot: Snapshot | null; check: () => void }) {
   const engine = health?.inference;
-  return <div className="editor-page"><div className="page-heading"><div><h1>Settings</h1><p>Check local inference and review optional API usage.</p></div>
-    <button className="secondary" onClick={check}><AudioLines size={17} /> Refresh engine status</button></div>
+  const [gpu, setGpu] = useState<GpuOverview | null>(null);
+  const [gpuBusy, setGpuBusy] = useState('');
+  const [gpuNotice, setGpuNotice] = useState('');
+  const [gpuError, setGpuError] = useState('');
+
+  const loadGpu = useCallback(async () => {
+    try { setGpu(await api<GpuOverview>('/gpu', undefined, 'GET')); }
+    catch { /* GPU overview is optional when unconfigured */ }
+  }, []);
+
+  useEffect(() => { void loadGpu(); }, [loadGpu]);
+
+  async function controlGpu(item: GpuProviderStatus, action: 'start' | 'stop') {
+    setGpuBusy(`${item.provider}:${action}`);
+    setGpuError('');
+    setGpuNotice('');
+    try {
+      const res = await api<{ message: string }>('/gpu', { provider: item.provider, action, approve_spend: action === 'start' });
+      setGpuNotice(res.message);
+      await loadGpu();
+      check();
+    } catch (cause) {
+      setGpuError((cause as Error).message);
+    } finally {
+      setGpuBusy('');
+    }
+  }
+
+  return <div className="editor-page"><div className="page-heading"><div><h1>Settings</h1><p>Check local or remote GPU inference, cloud storage, and spending controls.</p></div>
+    <button className="secondary" onClick={() => { check(); void loadGpu(); }}><AudioLines size={17} /> Refresh engine status</button></div>
     <div className="editor-grid">
       <section className="panel tool-panel"><div className="panel-heading"><div className="panel-title"><Cpu size={18} /><h2>Inference</h2></div></div>
         <dl className="settings-grid"><dt>Engine</dt><dd>{engine?.engine === 'fixture' ? 'Offline Demo' : 'ACE-Step 1.5'}</dd>
+          <dt>Connection</dt><dd>{health?.remoteInference ? 'Remote GPU endpoint' : 'Local loopback'}</dd>
           <dt>Selected model</dt><dd>{engine?.selectedModel || 'Unavailable'}</dd><dt>Loaded model</dt><dd>{engine?.loadedModel || 'Loads on first job'}</dd>
-          <dt>Compute</dt><dd>{engine?.gpu || engine?.device || 'Unavailable'}{engine?.vramGiB ? ` · ${engine.vramGiB} GiB VRAM` : ''}</dd><dt>Separation</dt><dd>{engine?.separation || 'Unavailable'}</dd></dl>
+          <dt>Compute</dt><dd>{engine?.gpu || engine?.device || 'Unavailable'}{engine?.vramGiB ? ` · ${engine.vramGiB} GiB VRAM` : ''}{engine?.dtype ? ` · ${engine.dtype}` : ''}{engine?.offload ? ' · CPU offload' : ''}</dd>
+          <dt>Separation</dt><dd>{engine?.separation || 'Unavailable'}</dd></dl>
         {engine?.engine === 'fixture' ? <p className="muted">Demo generations play an original synthetic score. Set up ACE-Step to generate music from prompts and sing lyrics.</p> :
-          !engine?.configured && <p className="muted">Install ACE-Step and restart the app using the setup in RUNBOOK.md.</p>}
+          !engine?.configured && <p className="muted">Install ACE-Step or start your Vast.ai / Google Cloud GPU below.</p>}
       </section>
       <section className="panel tool-panel"><div className="panel-heading"><div className="panel-title"><HardDrive size={18} /><h2>Storage and usage</h2></div></div>
-        <dl className="settings-grid"><dt>Projects, takes, and exports</dt><dd>Local SQLite and audio files</dd><dt>ElevenLabs Music 2.5</dt><dd>{health?.elevenlabs ? 'Available with approval per job' : 'Disabled'}</dd></dl>
-        {snapshot?.usage.length ? <div className="usage-list">{snapshot.usage.map(item => <div key={item.job_id + '-' + item.take_index}><span>{new Date(item.created).toLocaleDateString()}</span><span>{item.seconds}s · {item.state}</span><span>{item.estimate === null ? 'Estimate unavailable' : `$${item.estimate.toFixed(2)} est.`}</span></div>)}</div> :
-          <p className="muted">No external music requests have been recorded.</p>}
+        <dl className="settings-grid">
+          <dt>Local library</dt><dd>SQLite and 48 kHz PCM audio</dd>
+          <dt>Cloudflare R2</dt><dd>{health?.r2?.configured ? `Active · ${health.r2.bucket}` : 'Local storage only'}</dd>
+          <dt>ElevenLabs Music 2.5</dt><dd>{health?.elevenlabs ? 'Available with approval per job' : 'Disabled'}</dd>
+          {gpu?.budget && <><dt>GPU compute spend</dt><dd>${gpu.budget.dailySpentUsd.toFixed(4)} today · ${gpu.budget.lifetimeSpentUsd.toFixed(4)} total{gpu.budget.dailyBudgetUsd ? ` (cap $${gpu.budget.dailyBudgetUsd.toFixed(2)}/day)` : ''}</dd></>}
+        </dl>
+        {snapshot?.usage.length ? <div className="usage-list">{snapshot.usage.slice(0, 10).map(item => <div key={item.job_id + '-' + item.take_index}><span>{new Date(item.created).toLocaleDateString()}</span><span>{item.engine || 'api'} · {item.seconds}s · {item.state}</span><span>{item.estimate === null ? 'Estimate unavailable' : `$${item.estimate.toFixed(4)} est.`}</span></div>)}</div> :
+          <p className="muted">No metered compute or external API requests recorded yet.</p>}
       </section>
     </div>
+    {gpu && <section className="panel tool-panel"><div className="panel-heading"><div className="panel-title"><Server size={18} /><h2>GPU infrastructure & cost controls</h2></div>
+      {gpu.budget.idleShutdownMinutes > 0 && <span className="pill">Auto-stop after {gpu.budget.idleShutdownMinutes}m idle</span>}</div>
+      <div className="editor-grid">
+        {([gpu.providers.vast, gpu.providers.gcp] as GpuProviderStatus[]).map(item => <div className="panel writing-panel gpu-card" key={item.provider}>
+          <div className="panel-heading"><strong>{item.name}</strong><span className="pill">{item.status}</span></div>
+          <dl className="settings-grid">
+            <dt>Provider</dt><dd>{item.provider === 'vast' ? 'Vast.ai' : `Google Cloud${item.zone ? ` (${item.zone})` : ''}`}</dd>
+            <dt>Rate</dt><dd>{item.hourlyUsd !== null ? `$${item.hourlyUsd.toFixed(2)}/hr` : 'Not configured'}</dd>
+            {item.elapsedMinutes !== undefined && item.elapsedMinutes > 0 && <><dt>Active session</dt><dd>{item.elapsedMinutes}m · ${(item.estimatedCostUsd || 0).toFixed(2)} est.</dd></>}
+          </dl>
+          {item.startBlockedReason && <p className="muted">{item.startBlockedReason}</p>}
+          {item.error && <p className="error">{item.error}</p>}
+          {item.configured && <div className="tool-buttons">
+            <button className="primary" disabled={!item.canStart || !!gpuBusy} onClick={() => void controlGpu(item, 'start')}><Power size={14} /> Start GPU</button>
+            <button className="secondary" disabled={!item.canStop || !!gpuBusy} onClick={() => void controlGpu(item, 'stop')}>Stop GPU</button>
+          </div>}
+        </div>)}
+      </div>
+      {gpuNotice && <p className="muted" role="status">{gpuNotice}</p>}
+      {gpuError && <p className="error" role="alert">{gpuError}</p>}
+    </section>}
   </div>;
 }

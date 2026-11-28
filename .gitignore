@@ -3,6 +3,9 @@ dist/
 data/
 .engine/
 .env
+.dev.vars
+.wrangler/
 .venv/
 *.tsbuildinfo
 __pycache__/
+*.pyc

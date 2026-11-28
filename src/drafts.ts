@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Draft } from './types';
+import { apiUrl, type Draft } from './types';
 
 const storageKey = 'song-studio-pending-drafts';
 function loadPending(): Record<string, Draft> {
@@ -22,7 +22,7 @@ export function useDrafts(report: (message: string) => void) {
     const write = async () => {
       while (pending.current[id]) {
         const draft = pending.current[id];
-        const result = await fetch(`/api/projects/${id}/draft`, {
+        const result = await fetch(apiUrl(`/api/projects/${id}/draft`), {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft), keepalive: true,
         });
         if (!result.ok) throw new Error('Could not save the project draft.');

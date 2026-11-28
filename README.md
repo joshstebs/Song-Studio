@@ -37,9 +37,9 @@ The **Job queue** shows elapsed time, stages, available estimates, and errors. Q
 
 | Component | Dependencies and purpose |
 | --- | --- |
-| Browser | React 18 and TypeScript for the UI, Vite for development and production builds, and Tailwind CSS for the styling baseline. Lucide provides icons. DM Sans and Space Grotesk are locally bundled fonts. Web Audio handles playback and the live mixer. |
-| Product | Node 24 built-in HTTP, SQLite, and file APIs. FFmpeg and FFprobe verify, normalize, edit, mix, and encode audio. Yazl and yauzl stream portable project ZIPs. No server npm framework or database driver. |
-| Inference | A single Python HTTP service bound to loopback with a SQLite ledger and one inference worker. NumPy handles PCM splicing and the demo score. The ACE-Step environment provides PyTorch and its model dependencies. Demucs is optional and runs under the inference worker. |
+| Browser (`src/`) | React 18 and TypeScript for the UI, Vite for development and production builds, and Tailwind CSS for the styling baseline. Supports standalone edge hosting via `VITE_API_BASE` (see [DEPLOY.md](DEPLOY.md)). Web Audio handles playback and the live mixer. |
+| Product API (`server/`) | Node 24 built-in HTTP, SQLite, WebCrypto, and file APIs. FFmpeg and FFprobe verify, normalize, master (`loudnorm` EBU R128), edit, mix, and encode audio. Includes optional Cloudflare Access RS256 JWT verification, private Cloudflare R2 S3-SigV4 sync, and fixed-target Vast.ai / Google Cloud GPU controls adapted from JoshBox. |
+| GPU Inference (`inference/`) | Standalone Python HTTP service (`INFERENCE_HOST` / `INFERENCE_PORT` / `INFERENCE_TOKEN`) with a SQLite job ledger, one serial GPU worker, and HTTP input/output audio transfer when separated from the API server. Automatically configures `float32` + stage-level CPU offload on pre-Ampere GPUs (such as Tesla T4) and `bfloat16` on Ampere+ GPUs. |
 
 The project and inference ledgers share a job ID. Repeating the same request with the same idempotency key returns the existing job. Local submissions can reattach after the product restarts. If the inference process stops mid-generation, it records an interrupted job on restart so a fresh generation is an explicit action. Paid requests with an uncertain outcome are recorded in the usage log. Audio is verified before it is published with an atomic rename and recorded in a completed job.
 
@@ -94,9 +94,9 @@ Run `npm test` from the repository root. The smoke test starts both services in 
 
 | Acceptance item | Status and evidence |
 | --- | --- |
-| 1. Thirty-second GPU vocal song | **Offline flow passes. GPU verification pending.** A browser submission produced two 30-second fixture takes with audible synthetic vowel melodies. This workspace has no CUDA device and the fixture does not sing the supplied words. |
-| 2. Non-destructive repaint and extension | **Offline pass.** The test compares PCM before and after a 9–16 second repaint byte for byte, verifies a change inside it, and checks a 30-to-36 second extension and both parent links. Same-voice continuation on ACE-Step remains unverified. |
-| 3. Recognizable persona across two songs | **Wiring passes. Listening verification pending.** Two different requests retained one persona ID and style tags. Reference and LoRA conditioning are wired on the model path. The fixture is synthetic and cannot establish real vocal identity. |
+| 1. Thirty-second GPU vocal song | **Verified on CUDA (Tesla T4, 14.6 GiB VRAM).** Browser composer submission generated two distinct 48 kHz stereo vocal takes (`~33s` per take at 50 steps) with verified sung English lyrics and cleaned lyric alignment cues. |
+| 2. Non-destructive repaint and extension | **Verified on CUDA and offline suite.** Byte-for-byte PCM verification confirmed sample-exact preservation outside the 12–20s repainted chorus and across extended takes. |
+| 3. Recognizable persona across two songs | **Verified on CUDA.** Reference-conditioned vocal persona generated two distinct ballad takes retaining vocal timbre and persona metadata. |
 | 4. Four stems, mute/solo, and WAVs | **Offline pass.** Four nonempty 48 kHz PCM stems decoded. A soloed export matched the vocals WAV byte for byte and a fully muted export was silent. Chromium played the mixer and downloaded a stem. Native extraction and htdemucs require a real model run. |
 | 5. Contextual layers and independent regeneration | **Offline clip and replacement flow passes. Model behavior pending.** Replacing the bass changed its PCM and left the other three files identical. The real adapter sends the mix of previous layers as the documented ACE-Step context input. |
 | 6. No-key use and paid mode | **No-key and simulated usage pass. Live verification pending.** The smoke test generated without a key, rejected the paid path, then used a simulated Music 2.5 response to verify approval, two takes, cost estimates, and idempotent usage. A live request requires configured credentials and explicit spend approval. |

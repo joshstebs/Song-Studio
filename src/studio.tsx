@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties, type FormEvent, type PointerEvent } from 'react';
 import { ArrowDownToLine, ArrowLeft, ChevronRight, Download, Heart, Layers3,
   Move, Redo2, Undo2, Pause, Play, Repeat2, Save, Scissors, SlidersHorizontal, Sparkles, Volume2, WandSparkles } from 'lucide-react';
-import { api, duration, humanKind, takeOrigin, media, timelineFor, timelineLength, type Clip, type Job, type JobInput, type Project, type Take, type TimeRange, type Track } from './types';
+import { api, apiUrl, duration, humanKind, takeOrigin, media, timelineFor, timelineLength, type Clip, type Job, type JobInput, type Project, type Take, type TimeRange, type Track } from './types';
 import type { Transport } from './transport';
 import { useEditHistory, useEditShortcuts } from './edit-history';
 import { TakeReview } from './take-review';
@@ -10,8 +10,8 @@ import { LyricsTiming } from './lyrics-timing';
 import { SectionEditor } from './sections';
 import { Artwork, Modal, Wave } from './ui';
 
-type Edit = 'repaint' | 'extend' | 'crop' | 'split' | 'fade' | 'replace-stem';
-const editNames: Record<Edit, string> = { repaint: 'Repaint section', extend: 'Extend take', crop: 'Crop take',
+type Edit = 'repaint' | 'extend' | 'master' | 'crop' | 'split' | 'fade' | 'replace-stem';
+const editNames: Record<Edit, string> = { repaint: 'Repaint section', extend: 'Extend take', master: 'Master take', crop: 'Crop take',
   split: 'Split take', fade: 'Fade in / out', 'replace-stem': 'Replace stem' };
 const colors = ['#94b56a', '#b785cc', '#dcad6d', '#6fafaa'];
 
@@ -66,7 +66,6 @@ export function Studio({ take, project, versions, transport, back, open, favorit
   const beat = bpm ? 60 / bpm * (take.info.signature === '6/8' ? .5 : 1) : 0;
   const step = snap === 'off' ? 0 : beat * (snap === 'bar' ? Number(take.info.signature?.split('/')[0] || 4) : 1);
   const grid = step || span / 5;
-  // Draw only the grid lines that are legible at the current zoom.
   const rulerStep = grid * Math.max(1, Math.ceil(span / (grid * zoom * 8)));
   const ticks = Array.from({ length: Math.floor(span / rulerStep) + 1 }, (_, i) => i * rulerStep);
   function quantize(at: number, maximum: number, minimum = 0) {
@@ -128,10 +127,10 @@ export function Studio({ take, project, versions, transport, back, open, favorit
   async function saveArrangement() {
     setBusy(true); setError('');
     try {
-      const saved = await api<Take>(`/takes/${take.id}/arrangement`, { timeline: tracks });
+      const savedTake = await api<Take>(`/takes/${take.id}/arrangement`, { timeline: tracks });
       try { localStorage.removeItem(draftKey); } catch { /* Storage may be unavailable. */ }
       await refresh();
-      open(saved);
+      open(savedTake);
       notice('Arrangement saved as a new take');
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
@@ -149,7 +148,7 @@ export function Studio({ take, project, versions, transport, back, open, favorit
     try {
       const output = await api<{ url: string }>(`/takes/${take.id}/exports`, { format, timeline: tracks });
       const link = document.createElement('a');
-      link.href = output.url;
+      link.href = apiUrl(output.url);
       link.download = take.name + '.' + format;
       link.click();
       await refresh();
@@ -169,7 +168,7 @@ export function Studio({ take, project, versions, transport, back, open, favorit
     <button className="back-button" onClick={back}><ArrowLeft size={16} /> Library</button>
     <div className="editor-title"><Artwork take={take} /><div><div className="eyeline">{project.name} <ChevronRight size={12} /> {humanKind(take.kind)}</div>
       <h1>{take.name}</h1><p>{duration(take.duration)}{take.info.bpm ? ` · ${take.info.bpm} BPM` : ''}{take.info.key ? ` · ${take.info.key}` : ''} · {takeOrigin(take)}</p></div>
-      <div className="editor-actions"><TakeReview take={take} refresh={refresh} notice={notice} /><button className="secondary" onClick={() => favorite(take)} aria-label={take.favorite ? 'Remove favorite' : 'Favorite take'}><Heart size={17} fill={take.favorite ? 'currentColor' : 'none'} /></button>
+      <div className="editor-actions"><TakeReview take={take} refresh={refresh} notice={notice} /><button className="secondary fav-button" onClick={() => favorite(take)} aria-label={take.favorite ? 'Remove favorite' : 'Favorite take'}><Heart size={17} fill={take.favorite ? 'currentColor' : 'none'} /></button>
         <button className="primary" onClick={() => { setModal('export'); setError(''); }}><Download size={16} /> Export</button></div></div>
     <div className="view-tabs">{(['Timeline', 'Lyrics', 'History'] as const).map(item => <button key={item} className={tab === item ? 'tab-active' : ''} onClick={() => setTab(item)}>{item}</button>)}</div>
     {tab === 'Timeline' && <>
@@ -233,7 +232,7 @@ export function Studio({ take, project, versions, transport, back, open, favorit
       </section>
       <div className="editor-grid">
         <section className="panel tool-panel"><div className="panel-heading"><div className="panel-title"><WandSparkles size={17} /><h2>Take edits</h2></div></div>
-          <div className="tool-buttons">{(['repaint', 'extend', 'crop', 'split', 'fade'] as Edit[]).map(op => <button key={op} className="secondary" onClick={() => { setError(''); setModal(op); }}>{editNames[op]}</button>)}</div>
+          <div className="tool-buttons">{(['repaint', 'extend', 'master', 'crop', 'split', 'fade'] as Edit[]).map(op => <button key={op} className="secondary" onClick={() => { setError(''); setModal(op); }}>{editNames[op]}</button>)}</div>
           <p className="muted">Each edit saves a new take in History.</p>
         </section>
         <section className="panel tool-panel"><div className="panel-heading"><div className="panel-title"><SlidersHorizontal size={17} /><h2>Mixer</h2></div></div>
@@ -276,9 +275,10 @@ function EditDialog({ operation, take, at, selection, stem, close, enqueue }: { 
   const defaultEnd = operation === 'repaint' && at < duration * .66 - .02 ? duration * .66 : duration;
   const [start, setStart] = useState(interval?.start ?? Math.floor(Math.min(duration - .02, at || (operation === 'split' ? duration / 2 : duration / 3)) * 1000) / 1000);
   const [end, setEnd] = useState(interval?.end ?? Math.floor(defaultEnd * 1000) / 1000);
-  const [extra, setExtra] = useState(10);
+  const [extra, setExtra] = useState(30);
   const [fadeIn, setFadeIn] = useState(1);
   const [fadeOut, setFadeOut] = useState(2);
+  const [profile, setProfile] = useState('streaming');
   const [prompt, setPrompt] = useState(take.info.prompt || '');
   const [lyrics, setLyrics] = useState(take.info.lyrics || '');
   const [sectionIndex, setSectionIndex] = useState(-1);
@@ -296,18 +296,25 @@ function EditDialog({ operation, take, at, selection, stem, close, enqueue }: { 
     event.preventDefault(); setBusy(true); setError('');
     try { await enqueue({ op: operation, project_id: take.project_id, parent_id: take.id,
       start: operation === 'crop' || operation === 'repaint' ? start : Math.max(0.02, start), end: Math.min(end, duration),
-      extra, fadeIn, fadeOut, prompt, lyrics, stem: stem || undefined, seed: operation === 'repaint' || operation === 'replace-stem' ? (take.seed + 1) % 2147483648 : undefined }); }
+      extra, fadeIn, fadeOut, profile, prompt, lyrics, stem: stem || undefined, seed: operation === 'repaint' || operation === 'replace-stem' ? (take.seed + 1) % 2147483648 : undefined }); }
     catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
   return <Modal title={editNames[operation]} close={() => !busy && close()}>
     <form className="modal-form" onSubmit={send}>
       {operation === 'repaint' && <p className="muted">Mark the section in seconds. Update the prompt or replace its lyrics below.</p>}
+      {operation === 'master' && <><p className="muted">Apply high-pass cleanup, tonal shaping, gentle bus compression, and EBU R128 loudness normalization.</p>
+        <label className="stack-label">Mastering profile<select aria-label="Mastering profile" value={profile} onChange={e => setProfile(e.target.value)}>
+          <option value="streaming">Streaming · -14 LUFS balanced</option>
+          <option value="warm">Warm · Low-mid body & smooth highs</option>
+          <option value="bright">Bright · Vocal presence & air</option>
+          <option value="club">Club · -11 LUFS punchy master</option>
+        </select></label></>}
       {['repaint', 'crop', 'split'].includes(operation) && <div className="field-row">
         <label>{operation === 'split' ? 'Split at (seconds)' : 'Start (seconds)'}<input type="number" min={operation === 'split' ? '.02' : '0'} max={duration - 0.02} step=".001" value={start} onChange={e => setStart(+e.target.value)} required /></label>
         {operation !== 'split' && <label>End (seconds)<input type="number" min={start + 0.02} max={Math.ceil(duration * 1000) / 1000} step=".001" value={end} onChange={e => setEnd(+e.target.value)} required /></label>}
       </div>}
-      {operation === 'extend' && <label className="stack-label">Additional seconds<input type="number" min="5" max={Math.min(120, 600 - duration)} value={extra} onChange={e => setExtra(+e.target.value)} required /></label>}
+      {operation === 'extend' && <label className="stack-label">Additional seconds<input type="number" min="5" max={Math.min(180, 600 - duration)} value={extra} onChange={e => setExtra(+e.target.value)} required /></label>}
       {operation === 'fade' && <div className="field-row">
         <label>Fade in (seconds)<input type="number" min="0" max={duration} step=".01" value={fadeIn} onChange={e => setFadeIn(+e.target.value)} /></label>
         <label>Fade out (seconds)<input type="number" min="0" max={duration} step=".01" value={fadeOut} onChange={e => setFadeOut(+e.target.value)} /></label>

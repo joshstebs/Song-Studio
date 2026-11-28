@@ -1,15 +1,23 @@
 {
   "name": "song-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
     "dev": "node scripts/run.mjs --dev",
+    "dev:web": "vite --port 4173",
+    "dev:api": "node scripts/run.mjs --api-only",
     "start": "node scripts/run.mjs",
+    "start:api": "node server/server.mjs",
+    "start:inference": "python inference/service.py",
     "demo": "node scripts/run.mjs --fixture",
     "build": "tsc -b && vite build",
-    "test": "node --test tests/smoke.test.mjs"
+    "test": "node --test tests/smoke.test.mjs",
+    "gpu:preflight": "node scripts/gpu-session.mjs preflight",
+    "gpu:up": "node scripts/gpu-session.mjs up",
+    "gpu:down": "node scripts/gpu-session.mjs down",
+    "gpu:status": "node scripts/gpu-session.mjs status"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.2.8",

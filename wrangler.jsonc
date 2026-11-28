@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "song-studio",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "CF_ACCESS_TEAM_DOMAIN": "https://polished-sky-fd22.cloudflareaccess.com",
+    "SONG_STUDIO_OWNER_EMAIL": "josh.stebs@gmail.com",
+    "SONG_STUDIO_PUBLIC_URL": "https://music.harbourandmain.com",
+    "SONG_STUDIO_RUNTIME_MODE": "metered"
+  },
+  "d1_databases": [
+    {
+      "binding": "MEDIA_BUDGET",
+      "database_name": "song-studio-media-budget",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "song-studio-private-media"
+    }
+  ]
+}
