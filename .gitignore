@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+.engine/
+.env
+.venv/
+*.tsbuildinfo
+__pycache__/
