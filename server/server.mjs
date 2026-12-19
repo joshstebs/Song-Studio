@@ -99,6 +99,11 @@ function bundle(take, timeline) {
   };
 }
 
+function originHost(origin) {
+  try { return new URL(origin).host; }
+  catch { return null; }
+}
+
 async function handle(req, res) {
   const corsMatched = applyCors(req, res);
   if (req.method === 'OPTIONS') {
@@ -110,11 +115,14 @@ async function handle(req, res) {
   if (!auth.ok) throw new HttpError(401, 'Authentication required.');
 
   const url = new URL(req.url, 'http://127.0.0.1');
-  const path = decodeURIComponent(url.pathname);
+  let path;
+  try { path = decodeURIComponent(url.pathname); }
+  catch { throw new HttpError(400, 'Malformed URL.'); }
   const method = req.method;
   // Reject cross-origin browser writes unless explicitly matching CORS_ORIGIN.
+  // An opaque origin ("null", from sandboxed frames or file: pages) cannot be parsed and is never the studio.
   const origin = req.headers.origin;
-  if (origin && !corsMatched && !['GET', 'HEAD'].includes(method) && new URL(origin).host !== req.headers.host) {
+  if (origin && !corsMatched && !['GET', 'HEAD'].includes(method) && originHost(origin) !== req.headers.host) {
     throw new HttpError(403, 'Only the studio origin can edit local data.');
   }
 
