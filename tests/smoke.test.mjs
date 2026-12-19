@@ -176,6 +176,9 @@ test('offline fixture through product HTTP and inference, with durable jobs, mas
   assert.equal(typeof gpuState.budget.defaultHourlyUsd, 'number');
 
   const project = await post('/api/projects', { name: 'Test collection' });
+  // Malformed requests get client errors, not 500s.
+  assert.equal((await fetch(base + '/media/%E0%A4%A')).status, 400);
+  assert.equal((await request('/api/projects', { name: 'x' }, { Origin: 'null' })).status, 403);
   const input = { op: 'generate', project_id: project.id, name: 'Glowing pavement', prompt: 'Warm keys over a soft drum pattern',
     lyrics: '[Verse]\nI follow the last of the rain\n[Chorus]\nThe windows are turning to gold', tags: ['dream pop'],
     bpm: 112, duration: 30, count: 2, quality: 'fast', seed: 11 };
